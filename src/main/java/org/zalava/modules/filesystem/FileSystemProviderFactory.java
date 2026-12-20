@@ -3,6 +3,8 @@ package org.zalava.modules.filesystem;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Consumer;
 import org.zalava.api.ProviderFactory;
 import org.zalava.api.ProviderFactoryContext;
 import org.zalava.api.ProviderFactoryDescriptor;
@@ -21,6 +23,16 @@ public final class FileSystemProviderFactory implements ProviderFactory {
           "Scoped Filesystem Root Factory",
           "Creates filesystem providers constrained to declared roots.");
 
+  private final Consumer<List<FileSystemRoot>> rootsObserver;
+
+  FileSystemProviderFactory() {
+    this(roots -> {});
+  }
+
+  FileSystemProviderFactory(Consumer<List<FileSystemRoot>> rootsObserver) {
+    this.rootsObserver = Objects.requireNonNull(rootsObserver, "rootsObserver");
+  }
+
   @Override
   public ProviderFactoryDescriptor descriptor() {
     return DESCRIPTOR;
@@ -30,13 +42,15 @@ public final class FileSystemProviderFactory implements ProviderFactory {
   public List<ZalavaProvider> createProviders(ProviderFactoryContext context) {
     Object configuredRoots = context.configuration().get("roots");
     if (configuredRoots == null) {
+      rootsObserver.accept(List.of());
       return List.of();
     }
     if (!(configuredRoots instanceof List<?> roots)) {
       throw new IllegalArgumentException("Filesystem factory roots must be a list");
     }
-    return roots.stream()
-        .map(this::root)
+    List<FileSystemRoot> parsedRoots = roots.stream().map(this::root).toList();
+    rootsObserver.accept(parsedRoots);
+    return parsedRoots.stream()
         .map(FileSystemZalavaProvider::new)
         .map(ZalavaProvider.class::cast)
         .toList();
