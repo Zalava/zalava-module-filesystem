@@ -15,9 +15,18 @@ import org.zalava.api.InvocationContext;
 import org.zalava.api.ZalavaOperationResult;
 import org.zalava.api.ZalavaProvider;
 import org.zalava.api.ZalavaToolDescriptor;
+import org.zalava.api.extensions.surfaces.SurfaceAccessPolicy;
+import org.zalava.api.extensions.surfaces.SurfaceActionDescriptor;
+import org.zalava.api.extensions.surfaces.SurfaceActionRequest;
+import org.zalava.api.extensions.surfaces.SurfaceActionResult;
+import org.zalava.api.extensions.surfaces.SurfaceApiVersion;
+import org.zalava.api.extensions.surfaces.SurfaceDescriptor;
+import org.zalava.api.extensions.surfaces.SurfaceSectionKind;
+import org.zalava.api.extensions.surfaces.SurfaceSnapshot;
 import org.zalava.api.testing.ConfigFixture;
 import org.zalava.api.testing.ModuleContractKit;
 import org.zalava.api.testing.ProviderFixture;
+import org.zalava.api.testing.SurfaceExtensionFixture;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -253,6 +262,76 @@ class FileSystemZalavaModuleTest {
           .hasMessageContaining("requires confirmation");
       assertThat(Files.exists(workspace.resolve("no.txt"))).isFalse();
     }
+  }
+
+  @Test
+  void declaresRootsSurfaceAndVerifiesConfiguredAndUnconfiguredStates() {
+    SurfaceExtensionFixture surfaces = kit.surfaces();
+    assertThat(surfaces.descriptors()).hasSize(1);
+    SurfaceDescriptor descriptor = surfaces.descriptors().getFirst();
+    assertThat(descriptor.surfaceId()).isEqualTo("roots");
+    assertThat(descriptor.apiVersion()).isEqualTo(SurfaceApiVersion.V1);
+    assertThat(descriptor.accessPolicy()).isEqualTo(SurfaceAccessPolicy.ADMIN_ONLY);
+    assertThat(descriptor.actions().stream().map(SurfaceActionDescriptor::actionId))
+        .containsExactly("verify-root");
+
+    InvocationContext admin = new InvocationContext("admin", true, Map.of());
+
+    SurfaceSnapshot unconfigured = surfaces.render("roots", admin);
+    assertThat(unconfigured.summary()).isEqualTo("0 configured roots");
+    assertThat(unconfigured.sections()).hasSize(2);
+    assertThat(unconfigured.sections().get(0).kind()).isEqualTo(SurfaceSectionKind.KEY_VALUE);
+    assertThat(unconfigured.sections().get(1).kind()).isEqualTo(SurfaceSectionKind.NOTICE);
+
+    try (ProviderFixture ignored = kit.providers(configuration(workspace, true))) {
+      SurfaceSnapshot configured = surfaces.render("roots", admin);
+      assertThat(configured.summary()).isEqualTo("1 configured root");
+      assertThat(configured.sections().get(1).kind()).isEqualTo(SurfaceSectionKind.ITEM_LIST);
+      assertThat(configured.sections().get(1).items()).hasSize(1);
+      assertThat(configured.sections().get(1).items().getFirst().badge()).isEqualTo("Writable");
+      assertThat(configured.sections().get(1).items().getFirst().actionId())
+          .isEqualTo("verify-root");
+
+      SurfaceActionResult verified =
+          surfaces.invokeAction("roots", "verify-root", Map.of("rootId", "workspace"), admin);
+      assertThat(verified.status()).isEqualTo(SurfaceActionResult.Status.ACCEPTED);
+      assertThat(verified.message()).contains("available").contains("read/write");
+      assertThat(verified.updatedSnapshot().statusMessage()).isEqualTo(verified.message());
+
+      SurfaceActionResult blank =
+          surfaces.invokeAction("roots", "verify-root", Map.of("rootId", " "), admin);
+      assertThat(blank.status()).isEqualTo(SurfaceActionResult.Status.VALIDATION_FAILED);
+      assertThat(blank.fieldErrors()).containsKey("rootId");
+
+      SurfaceActionResult missing = surfaces.invokeAction("roots", "verify-root", Map.of(), admin);
+      assertThat(missing.status()).isEqualTo(SurfaceActionResult.Status.VALIDATION_FAILED);
+      assertThat(missing.fieldErrors()).containsKey("rootId");
+
+      SurfaceActionResult unknown =
+          surfaces.invokeAction("roots", "verify-root", Map.of("rootId", "../etc"), admin);
+      assertThat(unknown.status()).isEqualTo(SurfaceActionResult.Status.VALIDATION_FAILED);
+      assertThat(unknown.fieldErrors()).containsKey("rootId");
+    }
+
+    try (ProviderFixture ignored = kit.providers(configuration(workspace, false))) {
+      SurfaceSnapshot readOnly = surfaces.render("roots", admin);
+      assertThat(readOnly.sections().get(1).items().getFirst().badge()).isEqualTo("Read-only");
+      SurfaceActionResult verifiedReadOnly =
+          surfaces.invokeAction("roots", "verify-root", Map.of("rootId", "workspace"), admin);
+      assertThat(verifiedReadOnly.status()).isEqualTo(SurfaceActionResult.Status.ACCEPTED);
+      assertThat(verifiedReadOnly.message()).contains("available").contains("read-only");
+    }
+
+    assertThatThrownBy(() -> surfaces.invokeAction("roots", "undeclared", Map.of(), admin))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("undeclared");
+
+    SurfaceActionResult directRejected =
+        kit.module()
+            .surfaceExtensions()
+            .getFirst()
+            .handleAction(new SurfaceActionRequest("roots", "undeclared", Map.of(), admin));
+    assertThat(directRejected.status()).isEqualTo(SurfaceActionResult.Status.REJECTED);
   }
 
   private static ConfigFixture configuration(Path root, boolean writable) {

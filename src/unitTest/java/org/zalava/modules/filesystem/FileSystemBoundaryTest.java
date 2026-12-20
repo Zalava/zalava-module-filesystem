@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.zalava.api.InvocationContext;
 import org.zalava.api.ProviderFactoryContext;
+import org.zalava.api.extensions.surfaces.SurfaceActionRequest;
+import org.zalava.api.extensions.surfaces.SurfaceActionResult;
 import tools.jackson.databind.json.JsonMapper;
 
 class FileSystemBoundaryTest {
@@ -281,6 +283,23 @@ class FileSystemBoundaryTest {
                 new FileSystemZalavaProvider(
                     new FileSystemRoot("invalid", "Invalid", blocker, true)))
         .hasMessageContaining("Unable to create filesystem root");
+  }
+
+  @Test
+  void reportsUnavailableRootAndHandlesNullSupplierSafely() {
+    var emptySurface = new FileSystemSurfaceExtension(() -> null);
+    assertThat(emptySurface.render(confirmed).summary()).isEqualTo("0 configured roots");
+
+    var missingPath = directory.resolve("does-not-exist");
+    var surface =
+        new FileSystemSurfaceExtension(
+            () -> List.of(new FileSystemRoot("missing", "Missing Root", missingPath, true)));
+    var result =
+        surface.handleAction(
+            new SurfaceActionRequest(
+                "roots", "verify-root", Map.of("rootId", "missing"), confirmed));
+    assertThat(result.status()).isEqualTo(SurfaceActionResult.Status.ACCEPTED);
+    assertThat(result.message()).contains("unavailable");
   }
 
   private FileSystemZalavaProvider provider(boolean writable) {
